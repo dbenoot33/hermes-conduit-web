@@ -103,6 +103,112 @@ async function mintTicket(): Promise<string | null> {
   }
 }
 
+/** The address typed at sign-in, relative-ized when it names this page's own proxy. */
+function asPageUrl(address: string): string {
+  const raw = address.trim().replace(/\/+$/, '')
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`
+  try {
+    const target = new URL(withScheme)
+    const here = new URL(gatewayBase())
+    // Same host and port as this page (or as the gateway behind it): talk through the proxy.
+    if (target.host === here.host || target.host === '127.0.0.1:9119' || target.host === 'localhost:9119') {
+      return gatewayBase()
+    }
+    return withScheme
+  } catch {
+    return gatewayBase()
+  }
+}
+
+/** The methods a gateway offers, read from discovery + status (the desktop's rule, trimmed). */
+function signInMethods(status: Record<string, unknown>, meta: Record<string, unknown> | null): string[] {
+  const flows = (Array.isArray(meta?.auth_flows) ? meta.auth_flows : status.auth_flows) as unknown
+  const native = Array.isArray(flows) && flows.includes('native_pkce')
+  const discovered = Array.isArray(meta?.providers) ? meta.providers : null
+  if (status.auth_required === false || (status.auth_required !== true && !native && !discovered?.length)) return ['open']
+  const providers = (Array.isArray(status.auth_providers) ? status.auth_providers : []) as unknown[]
+  const passwordDeclared = discovered?.some(p => p && typeof p === 'object' && 'supports_password' in p)
+  const password =
+    discovered?.some(p => p && typeof p === 'object' && (p as { supports_password?: unknown }).supports_password === true) ||
+    (!passwordDeclared && providers.includes('basic'))
+  const methods: string[] = []
+  if (native) methods.push('oidc')
+  if (password) methods.push('password')
+  const token = (status.auth_providers as unknown[] | undefined)?.includes('session-token')
+  if (token) methods.push('token')
+  return methods
+}
+
+/** Probe a dashboard address: discovery then status, exactly what the onboarding asks. */
+async function probeHost(address: string): Promise<unknown> {
+  const base = asPageUrl(address).replace(/\/+$/, '')
+  const fail = (error: string) => ({ ok: false, error })
+  try {
+    const meta = await gatewayHttp<Record<string, unknown>>('GET', proxyPath(base, '/api/auth/providers'))
+    let status: Record<string, unknown>
+    try {
+      status = await gatewayHttp<Record<string, unknown>>('GET', proxyPath(base, '/api/status'))
+    } catch {
+      // A native-enabled edge may deny anonymous status; discovery already answered.
+      status = { auth_required: true }
+    }
+    const methods = signInMethods(status, meta && typeof meta === 'object' ? meta : null)
+    if (!methods.length) return fail('This dashboard has no sign-in method supported by Conduit.')
+    return { ok: true, url: base, methods, version: typeof status.version === 'string' ? status.version : undefined }
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : String(e))
+  }
+}
+
+/** Absolute base for a probe against another origin (same-origin paths otherwise). */
+function proxyPath(base: string, path: string): string {
+  if (base === gatewayBase()) return path
+  return `${base}${path}`
+}
+
+/** Sign in: the password lands as the gateway's own session cookie on this origin. */
+async function signIn(request: {
+  url: string
+  method: string
+  username?: string
+  password?: string
+  token?: string
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const base = asPageUrl(request.url).replace(/\/+$/, '')
+  try {
+    if (request.method === 'password') {
+      const res = await fetch(proxyPath(base, '/auth/password-login'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ provider: 'basic', username: request.username ?? '', password: request.password ?? '' }),
+      })
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '')
+        return { ok: false, error: res.status === 401 ? 'That user name and password didn’t work.' : `Sign-in failed. ${detail.slice(0, 160)}` }
+      }
+      signedIn = true
+      void socket.connect().catch(() => {})
+      return { ok: true }
+    }
+    if (request.method === 'token') {
+      token = (request.token ?? '').trim()
+      if (!token) return { ok: false, error: 'Paste the dashboard’s session token.' }
+      signedIn = true
+      void socket.connect().catch(() => {})
+      return { ok: true }
+    }
+    return { ok: false, error: 'This sign-in method isn’t available in the web build yet.' }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+/** Whether a password sign-in happened in this tab (the cookie is the proof the app reads back). */
+let signedIn = false
+/** A session-token sign-in: sent with every call and on the socket's query. */
+let token: string | null = null
+
 type Frame =
   | { id: number; result?: unknown; error?: { message?: string; code?: number } }
   | { method: string; params?: Record<string, unknown> }
@@ -126,8 +232,9 @@ class GatewaySocket {
 
   private async dial(): Promise<void> {
     const base = gatewayBase()
-    const wsUrl = `${base.replace(/^http/, 'ws')}/api/ws`
-    const ticket = await mintTicket()
+    let wsUrl = `${base.replace(/^http/, 'ws')}/api/ws`
+    if (token) wsUrl += `?token=${encodeURIComponent(token)}`
+    const ticket = token ? null : await mintTicket()
     this.closedByUs = false
     // The ticket rides the subprotocol, exactly like the native client's dial.
     const protocols = ticket ? ['hermes-gateway-v1', `hermes-gateway-ticket.${ticket}`] : ['hermes-gateway-v1']
@@ -243,17 +350,37 @@ const socket = new GatewaySocket()
 /** The status the app shows until the gateway answers once. */
 async function currentStatus(): Promise<ConnectionStatus> {
   const base = gatewayBase()
+  /** A session valid at the gateway (cookie or token) is the oracle: the ticket mints. */
+  try {
+    const ticket = await mintTicket()
+    if (ticket || signedIn) {
+      const here = new URL(base)
+      return {
+        phase: 'open',
+        url: base,
+        hostLabel: here.host,
+        username: '',
+        method: token ? 'token' : 'password',
+        hosts: [{ url: base, method: (token ? 'token' : 'password') as 'password', username: '', name: here.host }],
+      }
+    }
+  } catch {
+    /* fall through to signed-out */
+  }
   try {
     const info = await gatewayHttp<Record<string, unknown>>('GET', '/api/status')
-    const authRequired = info.auth_required === true
-    return {
-      phase: authRequired ? 'signed-out' : 'open',
-      url: base,
-      hostLabel: new URL(base).host,
-      username: typeof info.username === 'string' ? info.username : '',
-      method: 'password',
-      hosts: [{ url: base, method: 'password', username: typeof info.username === 'string' ? info.username : '', name: new URL(base).host }],
+    const here = new URL(base)
+    if (info.auth_required === false) {
+      return {
+        phase: 'open',
+        url: base,
+        hostLabel: here.host,
+        username: '',
+        method: 'open',
+        hosts: [{ url: base, method: 'open' as 'password', username: '', name: here.host }],
+      }
     }
+    return { phase: 'signed-out', url: base, hostLabel: here.host, username: '', method: 'password', hosts: [] }
   } catch {
     return { phase: 'signed-out', url: base, hostLabel: new URL(base).host, username: '', method: 'password', hosts: [] }
   }
@@ -290,6 +417,14 @@ export function createWebBridge(): ConduitApi {
       setAuto: async () => webUpdateState(),
     },
     status: () => currentStatus(),
+    probe: (address: string) => probeHost(address) as Promise<never>,
+    signIn: request => signIn(request as never) as Promise<never>,
+    cancelSignIn: async () => {},
+    signOut: async () => {
+      signedIn = false
+      token = null
+      socket.close()
+    },
     onStatus: nothing,
     onEvent: listener => socket.onEvent(listener),
     keptHosts: async () => [],
