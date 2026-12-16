@@ -1,0 +1,27 @@
+# Exemple : servir CollaborativeIA Web + proxy vers la gateway Hermes.
+# Caddy obtient un certificat automatiquement ; adaptez les adresses.
+#
+#   caddy run --config deploy/Caddyfile
+#
+{
+	email david@collaborativeia.fr
+}
+
+app.collaborativeia.fr {
+	# La page web (build statique out/web).
+	root * /opt/data/out/web
+	file_server
+
+	# La gateway Hermes : API + WebSocket.
+	handle /api/* {
+		reverse_proxy http://127.0.0.1:9119
+	}
+	handle /auth/* {
+		reverse_proxy http://127.0.0.1:9119
+	}
+
+	# SPA : tout le reste retombe sur index.html.
+	handle {
+		try_files {path} /index.html
+	}
+}
