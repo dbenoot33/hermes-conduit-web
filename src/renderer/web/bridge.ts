@@ -71,7 +71,38 @@ async function gatewayHttp<T>(
 ): Promise<T> {
   const base = target()
   const pathPart = path.startsWith('/') ? path : `/${path}`
-  if (isCross(base)) return relayHttp<T>(base, method, pathPart, body, timeoutMs)
+  if (isCross(base)) {
+    // 1) Tentative DIRECTE avec les cookies de ce navigateur : après une connexion
+    //    faite dans l'onglet du tableau de bord, la session voyage toute seule.
+    try {
+      const direct = await fetch(`${base.replace(/\/+$/, '')}${pathPart}`, {
+        method,
+        credentials: 'include',
+        redirect: 'manual',
+        headers: { Accept: 'application/json, text/html;q=0.8', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (direct.type !== 'opaqueredirect' && direct.status > 0) {
+        const type = direct.headers.get('content-type') ?? ''
+        const text = await direct.text()
+        if (direct.ok) return (type.includes('json') ? JSON.parse(text) : text) as T
+        if (type.includes('html')) return text as T
+        const error = new Error(
+          direct.status === 401 || direct.status === 403
+            ? 'The dashboard refused the connection (sign-in or proxy credentials).'
+            : `Gateway refused (${direct.status}). ${text.slice(0, 200)}`,
+        ) as Error & { code?: number }
+        error.code = direct.status
+        throw error
+      }
+      // Redirection non lisible (non connecté) : on retombe sur le relais ci-dessous.
+    } catch (e) {
+      // Réseau bloqué (Private Network Access, page d'identité tierce) : relais.
+      if (!(e instanceof TypeError) && !(e instanceof Error && e.name === 'TimeoutError')) throw e
+    }
+    return relayHttp<T>(base, method, pathPart, body, timeoutMs)
+  }
   // Même origine que la page : chemins relatifs (le proxy).
   const url = pathPart
   const init: RequestInit = {
@@ -167,14 +198,18 @@ function asPageUrl(address: string): string {
     : /^(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(raw)
       ? `http://${raw}`
       : `https://${raw}`
+  // Un http:// public devient https:// (Cloudflare redirige : la redirection casse
+  // la lecture des réponses en navigation directe).
+  const upgraded = withScheme.replace(/^http:\/\//i, m =>
+    /^(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(new URL(withScheme).hostname) ? m : 'https://')
   try {
-    const target = new URL(withScheme)
+    const target = new URL(upgraded)
     const here = new URL(gatewayBase())
     // Same host and port as this page (or as the gateway behind it): talk through the proxy.
     if (target.host === here.host || target.host === '127.0.0.1:9119' || target.host === 'localhost:9119') {
       return gatewayBase()
     }
-    return withScheme
+    return upgraded
   } catch {
     return gatewayBase()
   }
