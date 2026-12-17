@@ -171,15 +171,21 @@ async function probeHost(address: string): Promise<unknown> {
   activeBase = base // la cible choisie suit le probe : status et socket iront y même après
   const fail = (error: string) => ({ ok: false, error })
   try {
-    const meta = await gatewayHttp<Record<string, unknown>>('GET', proxyPath(base, '/api/auth/providers'))
-    let status: Record<string, unknown>
+    const meta = await gatewayHttp<Record<string, unknown> | string>('GET', proxyPath(base, '/api/auth/providers'))
+    let status: Record<string, unknown> | string
     try {
-      status = await gatewayHttp<Record<string, unknown>>('GET', proxyPath(base, '/api/status'))
+      status = await gatewayHttp<Record<string, unknown> | string>('GET', proxyPath(base, '/api/status'))
     } catch {
       // A native-enabled edge may deny anonymous status; discovery already answered.
       status = { auth_required: true }
     }
-    const methods = signInMethods(status, meta && typeof meta === 'object' ? meta : null)
+    // Une page HTML là où du JSON doit venir = un portail de connexion devant le
+    // dashboard (Cloudflare Access et compagnie) : on propose l'ouverture de sa page.
+    const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
+    if (!isObj(meta) || !isObj(status)) {
+      return { ok: true, url: base, methods: ['browser'] }
+    }
+    const methods = signInMethods(status, meta)
     if (!methods.length) return fail('This dashboard has no sign-in method supported by Conduit.')
     return { ok: true, url: base, methods, version: typeof status.version === 'string' ? status.version : undefined }
   } catch (e) {
@@ -204,6 +210,12 @@ async function signIn(request: {
   const base = asPageUrl(request.url).replace(/\/+$/, '')
   activeBase = base // la cible choisie : appels, status et socket visent ce dashboard
   try {
+    if (request.method === 'browser') {
+      // Portail devant le dashboard (Cloudflare Access) : on ouvre sa page dans un
+      // nouvel onglet, l'identité s'y pose en cookie, puis on relance la connexion ici.
+      globalThis.open?.(`${base.replace(/\/+$/, '')}/`, '_blank', 'noopener')
+      return { ok: false, error: 'Sign in on the dashboard page that just opened, then press Sign in again here.' }
+    }
     if (request.method === 'open') {
       // « Ce tableau de bord ne demande pas de connexion » : rien à saisir, la session est ouverte.
       signedIn = true
