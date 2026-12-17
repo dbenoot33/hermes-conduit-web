@@ -160,7 +160,13 @@ async function scrapeOpenToken(_base: string): Promise<string | null> {
 /** The address typed at sign-in, relative-ized when it names this page's own proxy. */
 function asPageUrl(address: string): string {
   const raw = address.trim().replace(/\/+$/, '')
-  const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`
+  // Sans schéma : HTTP pour une adresse locale, HTTPS pour le reste (CF sert en HTTPS —
+  // évite son 301 de redirection).
+  const withScheme = /^https?:\/\//i.test(raw)
+    ? raw
+    : /^(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(raw)
+      ? `http://${raw}`
+      : `https://${raw}`
   try {
     const target = new URL(withScheme)
     const here = new URL(gatewayBase())
