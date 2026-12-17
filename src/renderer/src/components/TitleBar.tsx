@@ -312,7 +312,7 @@ export function Brand({ subtitle, hosts = [], currentUrl, onSwitch, onOpenWindow
         src={wordmark}
         alt="CollaborativeIA"
         draggable={false}
-        style={{ height: 15, width: 'auto' }}
+        style={{ height: 48, width: 'auto', maxWidth: '50vw', objectFit: 'contain' }}
       />
       {subtitle && (switchable || actions.length) ? (
         <span className="host-switch">

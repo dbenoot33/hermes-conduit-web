@@ -83,7 +83,8 @@ a:hover {
 /* Title bar ---------------------------------------------------------- */
 
 .titlebar {
-  height: 44px;
+  /* 56px : place pour le wordmark CollaborativeIA a la taille de collaborativeia.fr (48px). */
+  height: 56px;
   flex: none;
   display: flex;
   align-items: center;

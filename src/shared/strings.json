@@ -6645,19 +6645,19 @@
     "zh-Hant": "為 Hermes 連線"
   },
   "Connect to Hermes": {
-    "de": "Mit Hermes verbinden",
-    "es": "Conectar con Hermes",
-    "fr": "Se connecter à Hermes",
-    "id": "Hubungkan ke Hermes",
-    "it": "Connetti a Hermes",
-    "ja": "Hermes に接続",
-    "ko": "Hermes에 연결",
-    "pl": "Połącz z Hermes",
-    "pt-BR": "Conectar ao Hermes",
-    "ru": "Подключиться к Hermes",
-    "tr": "Hermes’e bağlan",
-    "zh-Hans": "连接到 Hermes",
-    "zh-Hant": "連線到 Hermes"
+    "de": "Mit CollaborativeIA verbinden",
+    "es": "Conectar con CollaborativeIA",
+    "fr": "Se connecter à CollaborativeIA",
+    "id": "Hubungkan ke CollaborativeIA",
+    "it": "Connetti a CollaborativeIA",
+    "ja": "CollaborativeIA に接続",
+    "ko": "CollaborativeIA에 연결",
+    "pl": "Połącz z CollaborativeIA",
+    "pt-BR": "Conectar ao CollaborativeIA",
+    "ru": "Подключиться к CollaborativeIA",
+    "tr": "CollaborativeIA’e bağlan",
+    "zh-Hans": "连接到 CollaborativeIA",
+    "zh-Hant": "連線到 CollaborativeIA"
   },
   "Connect to this dashboard first.": {
     "de": "Verbinde dich zuerst mit diesem Dashboard.",
