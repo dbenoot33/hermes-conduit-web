@@ -347,6 +347,21 @@ class GatewaySocket {
 
 const socket = new GatewaySocket()
 
+/** Écouteurs de statut : l'app les abonne (App.tsx) et c'est eux qui font passer signed-out -> open. */
+const statusListeners = new Set<(value: ConnectionStatus) => void>()
+
+/** Recalcule la statut et la pousse : après un sign-in, un sign-out, l'ouverture/la fermeture du socket. */
+async function emitStatus(): Promise<void> {
+  const status = await currentStatus()
+  for (const listener of [...statusListeners]) {
+    try {
+      listener(status)
+    } catch (e) {
+      console.error(e)
+    }
+  }
+}
+
 /** The status the app shows until the gateway answers once. */
 async function currentStatus(): Promise<ConnectionStatus> {
   const base = gatewayBase()
@@ -418,14 +433,23 @@ export function createWebBridge(): ConduitApi {
     },
     status: () => currentStatus(),
     probe: (address: string) => probeHost(address) as Promise<never>,
-    signIn: request => signIn(request as never) as Promise<never>,
+    signIn: request =>
+      (async () => {
+        const result = (await signIn(request as never)) as { ok: true } | { ok: false; error: string }
+        if (result.ok) await emitStatus() // signed-out -> open : sans ce signal l'écran reste bloqué
+        return result
+      })() as Promise<never>,
     cancelSignIn: async () => {},
     signOut: async () => {
       signedIn = false
       token = null
       socket.close()
+      void emitStatus()
     },
-    onStatus: nothing,
+    onStatus: listener => {
+      statusListeners.add(listener)
+      return () => void statusListeners.delete(listener)
+    },
     onEvent: listener => socket.onEvent(listener),
     keptHosts: async () => [],
     onKeptHosts: nothing,

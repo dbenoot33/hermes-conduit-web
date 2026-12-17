@@ -36,7 +36,9 @@ const isProxy = url => url.pathname.startsWith('/api/') || url.pathname.startsWi
 /** One proxied HTTP call: headers forwarded as-is (cookies included), body streamed. */
 function proxy(req, res) {
   const requester = GATEWAY.protocol === 'https:' ? httpsRequest : httpRequest
-  const headers = { ...req.headers, host: GATEWAY.host }
+  // L'hôte d'origine est conservé : la gateway voit l'adresse réelle du client
+  // (ses redirects et ses cookies Domain-less s'y attachent), accept-encoding saute.
+  const headers = { ...req.headers }
   delete headers['accept-encoding'] // on renvoie le corps tel quel, pas de re-compression
   const up = requester(
     { protocol: GATEWAY.protocol, hostname: GATEWAY.hostname, port: GATEWAY.port || (GATEWAY.protocol === 'https:' ? 443 : 80), path: req.url, method: req.method, headers },
@@ -82,7 +84,7 @@ const server = createServer((req, res) => {
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url ?? '/', 'http://x')
   if (!isProxy(url)) { socket.destroy(); return }
-  const headers = { ...req.headers, host: GATEWAY.host }
+  const headers = { ...req.headers } // hôte d'origine conservé, comme en HTTP
   const requester = GATEWAY.protocol === 'https:' ? httpsRequest : httpRequest
   const up = requester({ protocol: GATEWAY.protocol, hostname: GATEWAY.hostname, port: GATEWAY.port || 80, path: req.url, method: req.method, headers })
   up.on('upgrade', (ures, usocket, uhead) => {
