@@ -70,10 +70,10 @@ async function gatewayHttp<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const base = target()
-  // Même origine que la page : chemins relatifs (le proxy). Sinon : l'hôte choisi lui-même.
-  const url = base === gatewayBase()
-    ? `${path.startsWith('/') ? path : `/${path}`}`
-    : `${base.replace(/\/+$/, '')}${path.startsWith('/') ? path : `/${path}`}`
+  const pathPart = path.startsWith('/') ? path : `/${path}`
+  if (isCross(base)) return relayHttp<T>(base, method, pathPart, body, timeoutMs)
+  // Même origine que la page : chemins relatifs (le proxy).
+  const url = pathPart
   const init: RequestInit = {
     method,
     credentials: 'include',
@@ -102,6 +102,39 @@ let activeBase: string | null = null
 function target(): string {
   return activeBase ?? gatewayBase()
 }
+/** Cible hors de cette page → on passe par le relais du serveur (même origine, sans CORS/PNA). */
+function isCross(base: string): boolean {
+  return base !== gatewayBase() && /^https?:\/\//.test(base)
+}
+/** Identifiant de session du relais (le serveur garde en mémoire en-têtes + cookies). */
+const relaySid = globalThis.crypto?.randomUUID?.() ?? String(Date.now())
+/** En-têtes du proxy (ID/secret Cloudflare Access…) saisis au sign-in, envoyés à chaque relais. */
+let proxyHeaders: Record<string, string> = {}
+
+/** Appel via le relais du serveur pour toute cible hors origine. */
+async function relayHttp<T>(base: string, method: string, path: string, body?: unknown, timeoutMs = 30_000): Promise<T> {
+  const res = await fetch('/__relay', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sid: relaySid, target: base.replace(/\/+$/, ''), method, path, headers: proxyHeaders, body: body ?? undefined }),
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  const type = res.headers.get('content-type') ?? ''
+  const text = await res.text()
+  if (!res.ok) {
+    // Une page HTML (portail Cloudflare, 3xx de connexion) = matière pour la
+    // détection de portail du probe, pas une erreur : on la rend telle quelle.
+    if (type.includes('html')) return text as T
+    const error = new Error(
+      res.status === 401 || res.status === 403
+        ? 'The dashboard refused the connection (sign-in or proxy credentials).'
+        : `Gateway refused (${res.status}). ${text.slice(0, 200)}`,
+    ) as Error & { code?: number }
+    error.code = res.status
+    throw error
+  }
+  return (type.includes('json') ? JSON.parse(text) : text) as T
+}
 
 /** The gateway's single-use WebSocket ticket (POST /api/auth/ws-ticket). */
 async function mintTicket(): Promise<string | null> {
@@ -115,14 +148,9 @@ async function mintTicket(): Promise<string | null> {
 }
 
 /** Un dashboard « open » imprime son session token dans sa page (`__HERMES_SESSION_TOKEN__`). */
-async function scrapeOpenToken(base: string): Promise<string | null> {
+async function scrapeOpenToken(_base: string): Promise<string | null> {
   try {
-    const res = await fetch(base === gatewayBase() ? '/' : `${base.replace(/\/+$/, '')}/`, {
-      credentials: 'include',
-      signal: AbortSignal.timeout(8_000),
-    })
-    if (!res.ok) return null
-    const html = await res.text()
+    const html = await gatewayHttp<string>('GET', '/')
     return /__HERMES_SESSION_TOKEN__\s*=\s*["']([^"']+)["']/.exec(html)?.[1] ?? null
   } catch {
     return null
@@ -166,9 +194,10 @@ function signInMethods(status: Record<string, unknown>, meta: Record<string, unk
 }
 
 /** Probe a dashboard address: discovery then status, exactly what the onboarding asks. */
-async function probeHost(address: string): Promise<unknown> {
+async function probeHost(address: string, headers?: Record<string, string>): Promise<unknown> {
   const base = asPageUrl(address).replace(/\/+$/, '')
   activeBase = base // la cible choisie suit le probe : status et socket iront y même après
+  if (headers && Object.keys(headers).length) proxyHeaders = headers // ID/secret proxy : au relais
   const fail = (error: string) => ({ ok: false, error })
   try {
     const meta = await gatewayHttp<Record<string, unknown> | string>('GET', proxyPath(base, '/api/auth/providers'))
@@ -206,9 +235,11 @@ async function signIn(request: {
   username?: string
   password?: string
   token?: string
+  headers?: Record<string, string>
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const base = asPageUrl(request.url).replace(/\/+$/, '')
   activeBase = base // la cible choisie : appels, status et socket visent ce dashboard
+  if (request.headers && Object.keys(request.headers).length) proxyHeaders = request.headers
   try {
     if (request.method === 'browser') {
       // Portail devant le dashboard (Cloudflare Access) : on ouvre sa page dans un
@@ -223,15 +254,22 @@ async function signIn(request: {
       return { ok: true }
     }
     if (request.method === 'password') {
-      const res = await fetch(proxyPath(base, '/auth/password-login'), {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ provider: 'basic', username: request.username ?? '', password: request.password ?? '' }),
-      })
-      if (!res.ok) {
-        const detail = await res.text().catch(() => '')
-        return { ok: false, error: res.status === 401 ? 'That user name and password didn’t work.' : `Sign-in failed. ${detail.slice(0, 160)}` }
+      const payload = { provider: 'basic', username: request.username ?? '', password: request.password ?? '' }
+      if (isCross(base)) {
+        // Cible hors origine : le login passe par le relais (le cookie de session
+        // reste côté serveur et repart avec chaque appel suivant).
+        await relayHttp<unknown>(base, 'POST', '/auth/password-login', payload)
+      } else {
+        const res = await fetch(proxyPath(base, '/auth/password-login'), {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        if (!res.ok) {
+          const detail = await res.text().catch(() => '')
+          return { ok: false, error: res.status === 401 ? 'That user name and password didn’t work.' : `Sign-in failed. ${detail.slice(0, 160)}` }
+        }
       }
       signedIn = true
       void socket.connect().catch(() => {})
@@ -278,8 +316,13 @@ class GatewaySocket {
 
   private async dial(): Promise<void> {
     const base = target()
-    let wsUrl = `${base.replace(/^http/, 'ws')}/api/ws`
-    if (token) wsUrl += `?token=${encodeURIComponent(token)}`
+    const cross = isCross(base)
+    // Cible hors origine : le WebSocket passe aussi par le relais (en-têtes proxy côté serveur).
+    const directWs = `${base.replace(/^http/, 'ws')}/api/ws`
+    let wsUrl = cross
+      ? `${gatewayBase().replace(/^http/, 'ws')}/__relay-ws?sid=${encodeURIComponent(relaySid)}&target=${encodeURIComponent(directWs)}`
+      : directWs
+    if (token) wsUrl += `${cross ? '&' : '?'}token=${encodeURIComponent(token)}`
     const ticket = token ? null : await mintTicket()
     this.closedByUs = false
     // The ticket rides the subprotocol, exactly like the native client's dial.
@@ -487,7 +530,7 @@ export function createWebBridge(): ConduitApi {
       setAuto: async () => webUpdateState(),
     },
     status: () => currentStatus(),
-    probe: (address: string) => probeHost(address) as Promise<never>,
+    probe: (address: string, headers?: Record<string, string>) => probeHost(address, headers) as Promise<never>,
     signIn: request =>
       (async () => {
         const result = (await signIn(request as never)) as { ok: true } | { ok: false; error: string }
