@@ -186,6 +186,9 @@ server.on('upgrade', (req, socket, head) => {
   const headers = { ...req.headers } // hôte d'origine conservé, comme en HTTP
   const requester = GATEWAY.protocol === 'https:' ? httpsRequest : httpRequest
   const up = requester({ protocol: GATEWAY.protocol, hostname: GATEWAY.hostname, port: GATEWAY.port || 80, path: req.url, method: req.method, headers })
+  // Réponse non-upgrade (403 sans ticket, 302…) : on ferme proprement au client
+  // au lieu de laisser la poignée de main suspendue jusqu'au timeout.
+  up.on('response', r => { r.resume(); socket.destroy() })
   up.on('upgrade', (ures, usocket, uhead) => {
     const lines = ['HTTP/1.1 101 Switching Protocols']
     for (const [k, v] of Object.entries(ures.headers)) for (const one of Array.isArray(v) ? v : [v]) lines.push(`${k}: ${one}`)

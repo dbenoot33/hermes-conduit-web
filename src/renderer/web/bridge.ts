@@ -405,7 +405,7 @@ class GatewaySocket {
       }
     }
     const protocols = ticket ? ['hermes-gateway-v1', `hermes-gateway-ticket.${ticket}`] : ['hermes-gateway-v1']
-    const attempt = (wsUrl: string) => new Promise<void>((resolve, reject) => {
+    const attempt = (wsUrl: string, viaRelayLabel: string) => new Promise<void>((resolve, reject) => {
       let socket: WebSocket
       try {
         socket = new WebSocket(wsUrl, protocols)
@@ -421,7 +421,7 @@ class GatewaySocket {
       }
       const onError = () => {
         cleanup()
-        reject(new Error('The gateway connection failed.'))
+        reject(new Error(`The gateway connection failed (${new URL(wsUrl).host}${viaRelayLabel} attempt).`))
       }
       const onFirstMessage = (ev: MessageEvent) => {
         // The handshake's first frame is the hello result; wire() takes over after.
@@ -431,20 +431,26 @@ class GatewaySocket {
         resolve()
         void this.readFrame(String(ev.data))
       }
+      const onCloseBeforeOpen = (ev: CloseEvent) => {
+        cleanup()
+        reject(new Error(`The gateway closed the handshake (code ${ev.code}) on ${new URL(wsUrl).host}${viaRelayLabel}.`))
+      }
       const cleanup = () => {
         socket.removeEventListener('open', onOpen)
         socket.removeEventListener('error', onError)
         socket.removeEventListener('message', onFirstMessage)
+        socket.removeEventListener('close', onCloseBeforeOpen)
       }
       socket.addEventListener('open', onOpen)
       socket.addEventListener('error', onError)
+      socket.addEventListener('close', onCloseBeforeOpen, { once: true })
       socket.addEventListener('message', onFirstMessage, { once: true })
     })
     try {
-      await attempt(mkWsUrl(false))
+      await attempt(mkWsUrl(false), ' direct')
     } catch (e) {
       if (!cross) throw e
-      await attempt(mkWsUrl(true))
+      await attempt(mkWsUrl(true), ' via relay')
     }
   }
 
