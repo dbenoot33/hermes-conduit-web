@@ -209,6 +209,11 @@ function asPageUrl(address: string): string {
     if (target.host === here.host || target.host === '127.0.0.1:9119' || target.host === 'localhost:9119') {
       return gatewayBase()
     }
+    // La gateway sur l'hôte de cette page, port 9119 : c'est elle derrière le proxy
+    // (même site => le cookie de session lui porte, sans Cloudflare devant).
+    if (target.hostname === here.hostname && target.port === '9119') {
+      return gatewayBase()
+    }
     return upgraded
   } catch {
     return gatewayBase()
