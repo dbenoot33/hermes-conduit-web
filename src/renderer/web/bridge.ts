@@ -69,7 +69,11 @@ async function gatewayHttp<T>(
   timeoutMs = 30_000,
   signal?: AbortSignal,
 ): Promise<T> {
-  const url = `${gatewayBase()}${path.startsWith('/') ? path : `/${path}`}`
+  const base = target()
+  // Même origine que la page : chemins relatifs (le proxy). Sinon : l'hôte choisi lui-même.
+  const url = base === gatewayBase()
+    ? `${path.startsWith('/') ? path : `/${path}`}`
+    : `${base.replace(/\/+$/, '')}${path.startsWith('/') ? path : `/${path}`}`
   const init: RequestInit = {
     method,
     credentials: 'include',
@@ -92,6 +96,13 @@ async function gatewayHttp<T>(
   return (type.includes('json') ? res.json() : res.text()) as Promise<T>
 }
 
+/** Le dashboard choisi à la connexion : la cible réelle des appels, du socket et du status. */
+let activeBase: string | null = null
+/** La cible courante : l'adresse choisie, sinon l'origine de la page (le proxy). */
+function target(): string {
+  return activeBase ?? gatewayBase()
+}
+
 /** The gateway's single-use WebSocket ticket (POST /api/auth/ws-ticket). */
 async function mintTicket(): Promise<string | null> {
   try {
@@ -99,6 +110,21 @@ async function mintTicket(): Promise<string | null> {
     return typeof out.ticket === 'string' && out.ticket ? out.ticket : null
   } catch {
     // An ungated gateway needs no ticket: the dial itself will say.
+    return null
+  }
+}
+
+/** Un dashboard « open » imprime son session token dans sa page (`__HERMES_SESSION_TOKEN__`). */
+async function scrapeOpenToken(base: string): Promise<string | null> {
+  try {
+    const res = await fetch(base === gatewayBase() ? '/' : `${base.replace(/\/+$/, '')}/`, {
+      credentials: 'include',
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (!res.ok) return null
+    const html = await res.text()
+    return /__HERMES_SESSION_TOKEN__\s*=\s*["']([^"']+)["']/.exec(html)?.[1] ?? null
+  } catch {
     return null
   }
 }
@@ -142,6 +168,7 @@ function signInMethods(status: Record<string, unknown>, meta: Record<string, unk
 /** Probe a dashboard address: discovery then status, exactly what the onboarding asks. */
 async function probeHost(address: string): Promise<unknown> {
   const base = asPageUrl(address).replace(/\/+$/, '')
+  activeBase = base // la cible choisie suit le probe : status et socket iront y même après
   const fail = (error: string) => ({ ok: false, error })
   try {
     const meta = await gatewayHttp<Record<string, unknown>>('GET', proxyPath(base, '/api/auth/providers'))
@@ -175,7 +202,14 @@ async function signIn(request: {
   token?: string
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const base = asPageUrl(request.url).replace(/\/+$/, '')
+  activeBase = base // la cible choisie : appels, status et socket visent ce dashboard
   try {
+    if (request.method === 'open') {
+      // « Ce tableau de bord ne demande pas de connexion » : rien à saisir, la session est ouverte.
+      signedIn = true
+      void socket.connect().catch(() => {})
+      return { ok: true }
+    }
     if (request.method === 'password') {
       const res = await fetch(proxyPath(base, '/auth/password-login'), {
         method: 'POST',
@@ -231,12 +265,21 @@ class GatewaySocket {
   }
 
   private async dial(): Promise<void> {
-    const base = gatewayBase()
+    const base = target()
     let wsUrl = `${base.replace(/^http/, 'ws')}/api/ws`
     if (token) wsUrl += `?token=${encodeURIComponent(token)}`
     const ticket = token ? null : await mintTicket()
     this.closedByUs = false
     // The ticket rides the subprotocol, exactly like the native client's dial.
+    // Un dashboard sans connexion (méthode open) n'a pas de ticket : on tente nu,
+    // et si le gateway y veut un token, on lit celui qu'il imprime dans sa page.
+    if (!ticket && !token && signedIn) {
+      const open = await scrapeOpenToken(base)
+      if (open) {
+        token = open
+        wsUrl = `${base.replace(/^http/, 'ws')}/api/ws?token=${encodeURIComponent(open)}`
+      }
+    }
     const protocols = ticket ? ['hermes-gateway-v1', `hermes-gateway-ticket.${ticket}`] : ['hermes-gateway-v1']
     await new Promise<void>((resolve, reject) => {
       let socket: WebSocket
@@ -364,7 +407,7 @@ async function emitStatus(): Promise<void> {
 
 /** The status the app shows until the gateway answers once. */
 async function currentStatus(): Promise<ConnectionStatus> {
-  const base = gatewayBase()
+  const base = target()
   /** A session valid at the gateway (cookie or token) is the oracle: the ticket mints. */
   try {
     const ticket = await mintTicket()
@@ -375,7 +418,7 @@ async function currentStatus(): Promise<ConnectionStatus> {
         url: base,
         hostLabel: here.host,
         username: '',
-        method: token ? 'token' : 'password',
+        method: token ? 'token' : signedIn && !ticket ? 'open' : 'password',
         hosts: [{ url: base, method: (token ? 'token' : 'password') as 'password', username: '', name: here.host }],
       }
     }
@@ -385,7 +428,7 @@ async function currentStatus(): Promise<ConnectionStatus> {
   try {
     const info = await gatewayHttp<Record<string, unknown>>('GET', '/api/status')
     const here = new URL(base)
-    if (info.auth_required === false) {
+    if (signedIn || info.auth_required === false) {
       return {
         phase: 'open',
         url: base,
