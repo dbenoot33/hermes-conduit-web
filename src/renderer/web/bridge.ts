@@ -294,7 +294,9 @@ async function signIn(request: {
       const loginUrl = `${base.replace(/\/+$/, '')}/`
       globalThis.open?.(loginUrl, '_blank', 'noopener')
       void (async () => {
-        for (let i = 0; i < 24; i++) {
+        // Deux minutes de patience : le temps d'une connexion Cloudflare (OTP, choix
+        // du compte) dans l'onglet ouvert, puis la page entre d'elle-même.
+        for (let i = 0; i < 48; i++) {
           await new Promise(r => setTimeout(r, 2_500))
           try {
             const p = (await probeHost(request.url, proxyHeaders)) as { ok?: boolean; methods?: string[] }
