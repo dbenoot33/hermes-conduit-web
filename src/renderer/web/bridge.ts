@@ -284,9 +284,29 @@ async function signIn(request: {
   try {
     if (request.method === 'browser') {
       // Portail devant le dashboard (Cloudflare Access) : on ouvre sa page dans un
-      // nouvel onglet, l'identité s'y pose en cookie, puis on relance la connexion ici.
-      globalThis.open?.(`${base.replace(/\/+$/, '')}/`, '_blank', 'noopener')
-      return { ok: false, error: 'Sign in on the dashboard page that just opened, then press Sign in again here.' }
+      // nouvel onglet, l'identité s'y pose en cookie, puis on surveille d'ici :
+      // dès que le probe devient réel (session trouvée), on entre tout seul.
+      const loginUrl = `${base.replace(/\/+$/, '')}/`
+      globalThis.open?.(loginUrl, '_blank', 'noopener')
+      void (async () => {
+        for (let i = 0; i < 24; i++) {
+          await new Promise(r => setTimeout(r, 2_500))
+          try {
+            const p = (await probeHost(request.url, proxyHeaders)) as { ok?: boolean; methods?: string[] }
+            if (p && p.ok && Array.isArray(p.methods) && !p.methods.includes('browser')) {
+              if (p.methods.includes('open')) {
+                signedIn = true
+                await socket.connect().catch(() => {})
+                await emitStatus() // phase open : l'écran de connexion se retire seul
+              }
+              return // méthodes réelles affichées par l'écran au prochain geste
+            }
+          } catch {
+            /* portail encore en place : on retente */
+          }
+        }
+      })()
+      return { ok: false, error: 'Sign in on the dashboard page that just opened — this page joins by itself once the session is there.' }
     }
     if (request.method === 'open') {
       // « Ce tableau de bord ne demande pas de connexion » : rien à saisir, la session est ouverte.

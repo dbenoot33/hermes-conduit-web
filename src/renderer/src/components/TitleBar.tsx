@@ -7,6 +7,7 @@ import { hostBadge, keptStateLabel, useKeptHosts, type HostBadge } from '../stat
 import { lookPictureUrl } from '../state/roomLooks'
 import { HostBadgeMark } from './CombinedDashboards'
 import { appIconUrl, useAppIcon } from '../state/appIcon'
+import wordmark from '../assets/wordmark.png'
 import { hostName } from '../state/hostNames'
 import type { BrandAlert } from '../state/connectionAlert'
 
@@ -247,7 +248,7 @@ export function Brand({ subtitle, hosts = [], currentUrl, onSwitch, onOpenWindow
   }
 
   if (inRail) {
-    const label = subtitle ? `Conduit · ${subtitle}` : 'Conduit'
+    const label = subtitle ? `CollaborativeIA · ${subtitle}` : 'CollaborativeIA'
     // No name under the mark (Eric, 2026-11-26): it's in the tooltip and the list; only Sign In is written there.
     const host =
       alert?.tone === 'signIn' ? (
@@ -306,7 +307,13 @@ export function Brand({ subtitle, hosts = [], currentUrl, onSwitch, onOpenWindow
   return (
     <div className="brand">
       {mark}
-      <span className="brand-name">Conduit</span>
+      <img
+        className="brand-name"
+        src={wordmark}
+        alt="CollaborativeIA"
+        draggable={false}
+        style={{ height: 15, width: 'auto' }}
+      />
       {subtitle && (switchable || actions.length) ? (
         <span className="host-switch">
           <button
