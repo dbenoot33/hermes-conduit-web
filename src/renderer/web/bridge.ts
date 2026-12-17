@@ -385,12 +385,14 @@ class GatewaySocket {
   private async dial(): Promise<void> {
     const base = target()
     const cross = isCross(base)
-    // Cible hors origine : le WebSocket passe aussi par le relais (en-têtes proxy côté serveur).
+    // Cible : en priorité DIRECT depuis cette page (même-site : le cookie de session
+    // porte sur la poignée de main du WebSocket) ; repli sur le relais serveur.
     const directWs = `${base.replace(/^http/, 'ws')}/api/ws`
-    let wsUrl = cross
-      ? `${gatewayBase().replace(/^http/, 'ws')}/__relay-ws?sid=${encodeURIComponent(relaySid)}&target=${encodeURIComponent(directWs)}`
-      : directWs
-    if (token) wsUrl += `${cross ? '&' : '?'}token=${encodeURIComponent(token)}`
+    const relayWs = `${gatewayBase().replace(/^http/, 'ws')}/__relay-ws?sid=${encodeURIComponent(relaySid)}&target=${encodeURIComponent(directWs)}`
+    const mkWsUrl = (viaRelay: boolean) => {
+      const u = cross ? (viaRelay ? relayWs : directWs) : directWs
+      return token ? `${u}${u.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}` : u
+    }
     const ticket = token ? null : await mintTicket()
     this.closedByUs = false
     // The ticket rides the subprotocol, exactly like the native client's dial.
@@ -399,12 +401,11 @@ class GatewaySocket {
     if (!ticket && !token && signedIn) {
       const open = await scrapeOpenToken(base)
       if (open) {
-        token = open
-        wsUrl = `${base.replace(/^http/, 'ws')}/api/ws?token=${encodeURIComponent(open)}`
+        token = open // mkWsUrl l'ajoutera en query sur chaque tentative
       }
     }
     const protocols = ticket ? ['hermes-gateway-v1', `hermes-gateway-ticket.${ticket}`] : ['hermes-gateway-v1']
-    await new Promise<void>((resolve, reject) => {
+    const attempt = (wsUrl: string) => new Promise<void>((resolve, reject) => {
       let socket: WebSocket
       try {
         socket = new WebSocket(wsUrl, protocols)
@@ -439,6 +440,12 @@ class GatewaySocket {
       socket.addEventListener('error', onError)
       socket.addEventListener('message', onFirstMessage, { once: true })
     })
+    try {
+      await attempt(mkWsUrl(false))
+    } catch (e) {
+      if (!cross) throw e
+      await attempt(mkWsUrl(true))
+    }
   }
 
   private wire(socket: WebSocket): void {

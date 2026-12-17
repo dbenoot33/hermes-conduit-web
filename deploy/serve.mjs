@@ -104,14 +104,19 @@ function relayWs(req, socket, head) {
     return
   }
   const t = new URL(target)
-  const requester = t.protocol === 'wss:' ? httpsRequest : httpRequest
+  // Node refuse 'wss:' dans les options d'un client https (et 'ws:' pour http) :
+  // on normalise, HTTPS/TLS est choisi par le module, pas par le schéma.
+  const protocol = t.protocol === 'wss:' ? 'https:' : 'http:'
+  const requester = protocol === 'https:' ? httpsRequest : httpRequest
   const headers = {
     ...req.headers,
     host: t.host,
     ...relay.headers,
     cookie: [...relay.cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; ') || undefined,
   }
-  const up = requester({ protocol: t.protocol, hostname: t.hostname, port: t.port || (t.protocol === 'wss:' ? 443 : 80), path: t.pathname + t.search, method: req.method, headers })
+  const up = requester({ protocol, hostname: t.hostname, port: t.port || (protocol === 'https:' ? 443 : 80), path: t.pathname + t.search, method: req.method, headers })
+  // Réponse non-upgrade (ex. redirection Cloudflare) : on échoue proprement au client.
+  up.on('response', r => { r.resume(); socket.destroy() })
   up.on('upgrade', (ures, usocket, uhead) => {
     const lines = ['HTTP/1.1 101 Switching Protocols']
     for (const [k, v] of Object.entries(ures.headers)) for (const one of Array.isArray(v) ? v : [v]) lines.push(`${k}: ${one}`)
